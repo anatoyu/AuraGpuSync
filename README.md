@@ -39,7 +39,7 @@ NVIDIA NVAPI I2C（GPU 端口 1、灯控地址 0x61）
 | 黑暗 / 关灯 | 显卡灯带一起关 |
 | 呼吸 | 同色，按脚本频率做亮度呼吸（近似） |
 | 颜色循环 | 同色相循环（近似，周期来自公开校准数据） |
-| 彩虹 | 整体色相流动（近似，单区无法逐灯珠还原） |
+| 彩虹 | 按 `config.json` 的采样点跟随一个位置的颜色（默认 `offset=0.33`，对齐测试机箱里青蓝风扇/主板主色区；单区无法逐灯珠还原） |
 | 频闪 | 按脚本频率做亮度频闪（近似） |
 | 音乐律动 / 屏幕取色 / Smart 等 | 用脚本基色兜底；没有基色时保持上一个颜色 |
 
@@ -77,9 +77,28 @@ python aura_gpu_sync.py --duration 5
 
 # 关闭显卡灯带并退出
 python aura_gpu_sync.py --off
+
+# 临时覆盖彩虹采样相位 / 方向（不改 config.json）
+python aura_gpu_sync.py --rainbow-offset 0.40 --rainbow-direction 1
 ```
 
 日志：`AuraGpuSync.log`（自动轮换到约 2MB）。
+
+## 彩虹模式采样点调节
+
+奥创的彩虹是逐灯珠的多色渐变，显卡灯带是单区，只能取其中一个位置的颜色。`config.json`：
+
+```json
+{
+  "rainbow_hue_offset": 0.33,
+  "rainbow_direction": 1
+}
+```
+
+- `rainbow_hue_offset`：在色环上相对脚本起点的偏移（0~1）。默认 `0.33` 对应参考照片里机箱风扇/主板的青蓝色区域；想改跟另一个位置，改这个值即可（每 0.028 约 10° 色相）。
+- `rainbow_direction`：`1` 或 `-1`，控制色相是顺时针还是逆时针流动；若发现颜色反向漂移就改成 `-1`。
+
+改完 `config.json` 后重开同步（先 `停止同步.cmd` 再 `启动同步.cmd`）。可用 `python aura_gpu_sync.py --dump` 看当前目标色，`--rainbow-offset` 可在不改文件的情况下临时试值。
 
 ## 文件
 
@@ -90,6 +109,7 @@ python aura_gpu_sync.py --off
 | `启动同步.cmd` | 手动启动后台进程（需要 `pythonw.exe` 在 PATH） |
 | `停止同步.cmd` | 停止后台进程（显卡停在最后一个颜色） |
 | `安装开机自启.cmd` / `卸载开机自启.cmd` | 管理登录启动快捷方式 |
+| `config.json` | 彩虹模式采样相位/方向配置 |
 | `README.md` | 本文档 |
 | `THIRD_PARTY_NOTICES.md` | 第三方致谢与许可 |
 
