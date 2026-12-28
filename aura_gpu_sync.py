@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import colorsys
 import ctypes
+import json
 import logging
 import math
 import os
@@ -36,6 +37,7 @@ LS_DIR = Path(os.environ.get("AURA_LS_DIR", r"C:\Program Files (x86)\LightingSer
 PROFILE = LS_DIR / "LastProfile.xml"
 SCRIPT = LS_DIR / "script" / "LastScript.xml"
 LOG_FILE = APP_DIR / "AuraGpuSync.log"
+CONFIG_FILE = APP_DIR / "config.json"
 
 # Calibration carried over from gmk104-aura's ROG STRIX X570-E measurements.
 # These affect only the speed/phase of program-driven animations; solid
@@ -49,6 +51,11 @@ CYCLE_HUE_TABLE = [
 ]
 RAINBOW_SECONDS_AT_DEFAULT = 14.5
 RAINBOW_DEFAULT_FREQ = 0.2
+# Rainbow is a multi-colour effect. The GPU bar is single-zone, so sample one
+# point of the Aura hue wave: hue = rainbow_hue_offset + direction * t / period.
+# 0.33 was calibrated against the cyan fan / main cluster in the reference case.
+RAINBOW_HUE_OFFSET = 0.33
+RAINBOW_DIRECTION = 1.0
 REFRESH_SECONDS = 5.0
 TICK_SECONDS = 0.05
 
@@ -305,6 +312,17 @@ def _cycle_seconds(freq: float) -> float:
     return max(2.0, min(300.0, CYCLE_SECONDS_AT_DEFAULT * CYCLE_DEFAULT_FREQ / max(abs(freq), 0.001)))
 
 
+def load_config() -> dict:
+    if not CONFIG_FILE.exists():
+        return {}
+    try:
+        data = json.loads(CONFIG_FILE.read_text(encoding="utf-8-sig"))
+        return data if isinstance(data, dict) else {}
+    except Exception as exc:
+        log.warning("config.json invalid, using defaults: %s", exc)
+        return {}
+
+
 @dataclass
 class Target:
     r: int = 0
@@ -342,7 +360,7 @@ def compute_target(st: AuraState, now: float, last: Target | None) -> Target:
         return Target(rr, gg, bb, 255, False, "colorcycle")
     if st.effect == "rainbow":
         period = RAINBOW_SECONDS_AT_DEFAULT * RAINBOW_DEFAULT_FREQ / max(abs(st.freq), 0.01)
-        h = (t / period) % 1.0
+        h = (RAINBOW_HUE_OFFSET + RAINBOW_DIRECTION * (t / period)) % 1.0
         rr, gg, bb = Hsl(h, 1.0, 0.5).to_rgb()
         return Target(rr, gg, bb, 255, False, "rainbow")
     if st.effect == "starry":
@@ -382,13 +400,28 @@ def setup_logging(verbose: bool = True) -> None:
 
 
 def main() -> int:
+    global RAINBOW_HUE_OFFSET, RAINBOW_DIRECTION
     ap = argparse.ArgumentParser(description="Aura main color -> Colorful GPU light follower")
     ap.add_argument("--dump", action="store_true", help="print parsed Aura state and target, then exit")
     ap.add_argument("--dry-run", action="store_true", help="do not write to the GPU")
     ap.add_argument("--duration", type=float, default=0.0, help="run for N seconds, then exit (0 = forever)")
     ap.add_argument("--off", action="store_true", help="turn the GPU light off and exit")
+    ap.add_argument("--rainbow-offset", type=float, default=None,
+                    help="rainbow sample hue offset, 0..1 (overrides config.json)")
+    ap.add_argument("--rainbow-direction", type=float, default=None,
+                    help="rainbow hue direction: 1 or -1 (overrides config.json)")
     args = ap.parse_args()
     setup_logging(verbose=True)
+    cfg = load_config()
+    if cfg.get("rainbow_hue_offset") is not None:
+        RAINBOW_HUE_OFFSET = float(cfg["rainbow_hue_offset"])
+    if cfg.get("rainbow_direction") is not None:
+        RAINBOW_DIRECTION = 1.0 if float(cfg["rainbow_direction"]) >= 0 else -1.0
+    if args.rainbow_offset is not None:
+        RAINBOW_HUE_OFFSET = args.rainbow_offset
+    if args.rainbow_direction is not None:
+        RAINBOW_DIRECTION = 1.0 if args.rainbow_direction >= 0 else -1.0
+    log.info("rainbow sample: hue_offset=%.3f direction=%+.0f", RAINBOW_HUE_OFFSET, RAINBOW_DIRECTION)
     if not args.dump and not acquire_single_instance():
         log.error("AuraGpuSync is already running - not starting a second copy")
         return 1
