@@ -32,6 +32,14 @@ from pathlib import Path
 
 from nvapi_i2c import NvApiI2C, NvApiError
 
+try:
+    import hid  # hidapi
+    from pelta_headset import PeltaHeadset, restore_saved_headset
+except Exception:  # headset sync is optional
+    hid = None
+    PeltaHeadset = None
+    restore_saved_headset = None
+
 APP_DIR = Path(__file__).resolve().parent
 LS_DIR = Path(os.environ.get("AURA_LS_DIR", r"C:\Program Files (x86)\LightingService"))
 PROFILE = LS_DIR / "LastProfile.xml"
@@ -470,6 +478,23 @@ def main() -> int:
     else:
         log.info("dry-run: no GPU writes")
 
+    headset = None
+    if not args.dry_run and hid is not None and PeltaHeadset is not None:
+        try:
+            restore_saved_headset(hid)
+        except Exception as exc:
+            log.warning("ROG PELTA saved-state restore failed: %s", exc)
+        try:
+            headset = PeltaHeadset(hid)
+            if headset.device is None:
+                log.warning("ROG PELTA HID not found; continuing with GPU only")
+                headset = None
+            else:
+                log.info("ROG PELTA HID ready for Rainbow sync")
+        except Exception as exc:
+            log.warning("ROG PELTA HID init failed: %s", exc)
+            headset = None
+
     start = time.monotonic()
     last_target: Target | None = None
     last_sent_at = -1e9
@@ -481,6 +506,9 @@ def main() -> int:
         while True:
             watcher.poll()
             st = watcher.state
+            if headset is not None and headset.taken_over and st.effect != "rainbow":
+                headset.abandon()
+                log.info("ROG PELTA released to Aura (effect is now %s)", st.effect)
             now_epoch = time.time()
             target = compute_target(st, now_epoch, last_target)
             key = (target.off, target.r, target.g, target.b, target.brightness)
@@ -499,6 +527,19 @@ def main() -> int:
                         else:
                             rc = api.set_color(target.r, target.g, target.b, target.brightness)
                         if rc == 0:
+                            if st.effect == "rainbow" and headset is not None and not target.off:
+                                if not headset.taken_over:
+                                    if headset.take_over():
+                                        log.info("ROG PELTA taken over for Rainbow sync (orig mode=%d bri=%d rgb=%d,%d,%d)",
+                                                 headset.orig[0], headset.orig[1], headset.orig[2],
+                                                 headset.orig[3], headset.orig[4])
+                                    elif time.time() - error_logged_at > 5:
+                                        log.warning("ROG PELTA takeover failed: %s", headset.last_error)
+                                        error_logged_at = time.time()
+                                if headset.taken_over and not headset.set_rgb(target.r, target.g, target.b):
+                                    if time.time() - error_logged_at > 5:
+                                        log.warning("ROG PELTA write failed: %s", headset.last_error)
+                                        error_logged_at = time.time()
                             if key != last_sent_key:
                                 animated = st.effect in ("rainbow", "colorcycle", "breathing", "strobing")
                                 now_mono = time.monotonic()
@@ -524,6 +565,13 @@ def main() -> int:
     except KeyboardInterrupt:
         log.info("stopped by user")
     finally:
+        if headset is not None:
+            if headset.taken_over:
+                if headset.restore():
+                    log.info("ROG PELTA restored to original lighting")
+                else:
+                    log.warning("ROG PELTA restore failed: %s", headset.last_error)
+            headset.close()
         if api is not None:
             api.close()
     log.info("AuraGpuSync exit")
