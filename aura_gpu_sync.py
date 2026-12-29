@@ -51,10 +51,11 @@ CYCLE_HUE_TABLE = [
 ]
 RAINBOW_SECONDS_AT_DEFAULT = 14.5
 RAINBOW_DEFAULT_FREQ = 0.2
-# Rainbow is a multi-colour effect. The GPU bar is single-zone, so sample one
-# point of the Aura hue wave: hue = rainbow_hue_offset + direction * t / period.
-# 0.33 was calibrated against the cyan fan / main cluster in the reference case.
-RAINBOW_HUE_OFFSET = 0.33
+# Rainbow is a multi-colour effect. The GPU bar is single-zone, so follow the
+# ROG PELTA headset instead: it has a single LED (one color at a time), which
+# sits at the wave origin of its Aura group (RainbowSingleEff1, length 16,
+# phase 16 -> zero spatial offset). hue = offset + direction * t / period.
+RAINBOW_HUE_OFFSET = 0.0
 RAINBOW_DIRECTION = 1.0
 REFRESH_SECONDS = 5.0
 TICK_SECONDS = 0.05
