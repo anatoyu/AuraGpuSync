@@ -39,7 +39,7 @@ NVIDIA NVAPI I2C（GPU 端口 1、灯控地址 0x61）
 | 黑暗 / 关灯 | 显卡灯带一起关 |
 | 呼吸 | 同色，按脚本频率做亮度呼吸（近似） |
 | 颜色循环 | 同色相循环（近似，周期来自公开校准数据） |
-| 彩虹 | 与 ROG PELTA 耳机同步变色：程序通过 HID 把耳机切到静态并逐帧写入和显卡相同的颜色，退出时恢复耳机原灯光 |
+| 彩虹 | 显卡按实测的 ROG PELTA 硬件颜色循环曲线（周期 20.0s）只读跟随；不写耳机，耳机照常自己变色 |
 | 频闪 | 按脚本频率做亮度频闪（近似） |
 | 音乐律动 / 屏幕取色 / Smart 等 | 用脚本基色兜底；没有基色时保持上一个颜色 |
 
@@ -51,7 +51,7 @@ NVIDIA NVAPI I2C（GPU 端口 1、灯控地址 0x61）
 - 已安装华硕 Armoury Crate / Aura Sync（`LightingService` 正在运行），并已在奥创里设置过灯效
 - NVIDIA 显卡驱动（系统自带 `nvapi64.dll`）；当前版本只匹配七彩虹 RTX 5070 Ti Ultra W OC：`VEN 10DE / DEV 2C05 / SUBVEN 7377 / SUBDEV 1500`
 - Python 3.10+，安装时勾选 “Add Python to PATH”（需要 `pythonw.exe` 在 PATH 中）
-- `pip install -r requirements.txt`（`hidapi`，用于彩虹模式下与 ROG PELTA 耳机同步；没装时彩虹只能驱动显卡本身）
+- 只用 Python 标准库，无需 `pip install`
 
 ## 快速开始
 
@@ -86,26 +86,28 @@ python aura_gpu_sync.py --rainbow-offset 0.0 --rainbow-direction 1
 
 ## 彩虹模式：跟耳机同色
 
-奥创的 Rainbow 会把单灯区的 ROG PELTA 耳机设成耳机自己的硬件颜色循环（HID `GET 0x03` 返回 `mode=4/cycle`、基色 `0x696400`、亮度 50；实时色相只在耳机固件内部，系统里读不到）。所以 AuraGpuSync 的彩虹模式做法是**同时驱动耳机和显卡**：
+奥创的 Rainbow 会把单灯区的 ROG PELTA 耳机设成耳机自己的硬件颜色循环（HID `GET 0x03` 返回 `mode=4/cycle`、基色 `0x696400`、亮度 50；实时色相只在耳机固件内部，系统里读不到）。之前的 HID 20Hz 接管会让耳机每帧重启灯效而频闪，所以已弃用；现在耳机完全不动，程序只在显卡侧按实测曲线跟随：
 
-1. 通过 HID 读取 ROG PELTA 的灯光状态（`VID 0B05`，USB `PID 1B82` / 2.4G dongle `PID 1B84`，usage page `0xFF00`）；
-2. 把耳机短暂切到 static 模式，和显卡一起按 20Hz 写入同一个色相（`hue = direction * t / period`，周期来自奥创脚本的频率）；
-3. 退出或奥创切到其他灯效时，把耳机恢复为原状态 / 交还奥创控制。
+`headset_cycle.py` 里的 `HUE_TABLE` 是从一段 31.76s 的耳机实拍视频（Redmi K70 Ultra，30fps）逐帧测出来的：色相随时间按一个 20.0s 的闭合曲线循环（在青蓝/黄色区慢、经过红紫区快），`EPOCH` 对应视频第一帧（2026-12-29 21:48:37.219 +08:00），当时耳机处在原生 color cycle。程序每帧计算 `phase=(now-EPOCH)/20.0 mod 1`，查表得到当前耳机色相，再写同一个色给显卡的单一灯区。耳机保持原生变色、不被写入，所以不会闪。
 
-运行期间耳机的灯光由本程序驱动（不再是耳机自己的 cycle），但视觉上仍然是彩虹变色，并与显卡逐帧同色。若程序被强杀，原始耳机灯光会存到 `headset_original.json`，下次启动会先恢复；正常退出（Ctrl+C / `--duration`）也会自动恢复。
+注意：这个相位是以那次视频为基准的；如果之后重启电脑、重新应用奥创灯效或动过耳机灯光，耳机的硬件循环会从新的时刻开始，需要重新对齐（可以重新拍一小段视频，或微调下面的 `headset_cycle_epoch` / `headset_hue_shift`）。
 
 `config.json`：
 
 ```json
 {
-  "rainbow_hue_offset": 0.0,
-  "rainbow_direction": 1,
+  "rainbow_source": "headset_cycle",
+  "headset_cycle_period": 20.0,
+  "headset_hue_shift": 0.0,
   "rainbow_fixed_rgb": null
 }
 ```
 
-- `rainbow_hue_offset` / `rainbow_direction`：彩虹色相的偏移和方向（默认 0.0 / 1）；若想整体换个起始色相可调。
-- `rainbow_fixed_rgb`：一般保持 `null`；填 `[r,g,b]` 则彩虹模式固定成该颜色（调试用），耳机也会被同步改成该固定色。
+- `rainbow_source`：默认 `headset_cycle`（用查表曲线）；改成 `phase` 则回退到旧的正弦相位模型（需同时设 `rainbow_hue_offset` / `rainbow_direction`）。
+- `headset_cycle_period`：实测循环周期 20.0s；若发现越跟越偏可微调。
+- `headset_hue_shift`：整体色相偏移（度），默认 0；如果实拍对比觉得偏色，可以微调。
+- `headset_cycle_epoch`（可选）：覆盖 `headset_cycle.py` 的 `EPOCH`（Unix 秒），用于重新对齐相位。
+- `rainbow_fixed_rgb`：一般保持 `null`；填 `[r,g,b]` 则彩虹模式固定成该颜色（调试用）。
 
 改完 `config.json` 后重开同步（先 `停止同步.cmd` 再 `启动同步.cmd`）。可用 `python aura_gpu_sync.py --dump` 看当前目标色，`--rainbow-offset` 可在不改文件的情况下临时试值。
 
@@ -115,19 +117,18 @@ python aura_gpu_sync.py --rainbow-offset 0.0 --rainbow-direction 1
 |---|---|
 | `aura_gpu_sync.py` | 主程序：解析奥创状态、计算目标颜色、20Hz 跟随循环、单实例保护 |
 | `nvapi_i2c.py` | NVIDIA NVAPI I2C + 七彩虹 Direct/Off 灯控协议 |
-| `pelta_headset.py` | ROG PELTA HID 控制：读灯光状态、接管为 static 同步色、恢复原状态 |
-| `requirements.txt` | 需要 `hidapi` 用于彩虹模式耳机同步 |
+| `headset_cycle.py` | 从实测视频提取的 ROG PELTA 20.0s 硬件颜色循环查表 |
 | `启动同步.cmd` | 手动启动后台进程（需要 `pythonw.exe` 在 PATH） |
 | `停止同步.cmd` | 停止后台进程（显卡停在最后一个颜色） |
 | `安装开机自启.cmd` / `卸载开机自启.cmd` | 管理登录启动快捷方式 |
-| `config.json` | 彩虹模式相位/方向/固定色配置 |
+| `config.json` | 彩虹模式来源/周期/色相偏移/固定色配置 |
 | `README.md` | 本文档 |
 | `THIRD_PARTY_NOTICES.md` | 第三方致谢与许可 |
 
 ## 安全与恢复
 
-- 不安装驱动、不注册服务、不读改 vBIOS；显卡只发 NVIDIA NVAPI 的 I2C 数据包到灯控芯片。彩虹模式会通过 HID 改写 ROG PELTA 的灯光模式并在退出时恢复（`pip install hidapi`）。
-- 停止程序后显卡停在最后一个颜色；想恢复默认灯效，重启电脑或装回七彩虹 iGameCenter 手动选一个灯效。停止脚本强杀进程时耳机可能停在最后的同步色，重开同步或切换奥创灯效即可恢复。
+- 不安装驱动、不注册服务、不读改 vBIOS；只发 NVIDIA NVAPI 的 I2C 数据包到显卡灯控芯片，不再通过 HID 写耳机。
+- 停止程序后显卡停在最后一个颜色；想恢复默认灯效，重启电脑或装回七彩虹 iGameCenter 手动选一个灯效。
 - 不同批次/其他型号的显卡灯控协议可能不同；`nvapi_i2c.py` 目前写死为已测试型号的子系统 ID，不匹配时会直接退出，不写入。
 - 逆向协议存在极低概率的灯控风险，请自担风险使用。
 
