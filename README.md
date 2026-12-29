@@ -39,7 +39,7 @@ NVIDIA NVAPI I2C（GPU 端口 1、灯控地址 0x61）
 | 黑暗 / 关灯 | 显卡灯带一起关 |
 | 呼吸 | 同色，按脚本频率做亮度呼吸（近似） |
 | 颜色循环 | 同色相循环（近似，周期来自公开校准数据） |
-| 彩虹 | 跟随 ROG PELTA 耳机（单灯、单色）的实时颜色：默认 `offset=0.0`，取耳机组 `RainbowSingleEff1` 的波形起点色 |
+| 彩虹 | 锁定为 ROG PELTA 耳机的单色（当前测试耳机实测为纯黄；由 `config.json` 的 `rainbow_fixed_rgb: [255,255,0]` 配置） |
 | 频闪 | 按脚本频率做亮度频闪（近似） |
 | 音乐律动 / 屏幕取色 / Smart 等 | 用脚本基色兜底；没有基色时保持上一个颜色 |
 
@@ -84,18 +84,20 @@ python aura_gpu_sync.py --rainbow-offset 0.0 --rainbow-direction 1
 
 日志：`AuraGpuSync.log`（自动轮换到约 2MB）。
 
-## 彩虹模式：跟随耳机配色
+## 彩虹模式：跟耳机同色
 
-奥创的彩虹会让主板/内存/灯带各自显示多色渐变，但 ROG PELTA 耳机只有一个灯区，任何时刻都是单色。脚本里耳机对应 `Headset` 组（`RainbowSingleEff1`，与主板组同为 `length=16, phase=16, freq=0.05`）；单灯取波形起点色，所以默认 `offset=0.0`，显卡直接跟耳机的基色。`config.json`：
+奥创的彩虹会让主板/内存/灯带各自显示多色渐变，但 ROG PELTA 耳机只有一个灯区，实际是固定的单色（2026-12-29 两张实拍里耳机标志都是黄色，像素采样约 `255,255,0`；而奥创脚本里 Headset 组的 `initColor` 是红色，读不到耳机实际单色）。所以彩虹模式下 AuraGpuSync 用 `config.json` 的 `rainbow_fixed_rgb` 把显卡锁成同款黄色：
 
 ```json
 {
   "rainbow_hue_offset": 0.0,
-  "rainbow_direction": 1
+  "rainbow_direction": 1,
+  "rainbow_fixed_rgb": [255, 255, 0]
 }
 ```
 
-- `rainbow_hue_offset`：在色环上相对脚本起点的偏移（0~1）。默认 `0.0` 对齐耳机的波形起点；若实机有固定色差，可微调这个值（每 0.028 约 10° 色相），不建议再按机箱风扇位置调。
+- `rainbow_fixed_rgb`：彩虹模式下显卡的固定 RGB，改成耳机实际颜色即可（例如 `[255, 220, 0]`）。删掉这个键或设为 `null`，就会回退到下面的色相相位模型。
+- `rainbow_hue_offset`：相位模型下相对脚本起点的色相偏移（0~1，每 0.028 约 10°）。
 - `rainbow_direction`：`1` 或 `-1`，控制色相是顺时针还是逆时针流动；若发现颜色反向漂移就改成 `-1`。
 
 改完 `config.json` 后重开同步（先 `停止同步.cmd` 再 `启动同步.cmd`）。可用 `python aura_gpu_sync.py --dump` 看当前目标色，`--rainbow-offset` 可在不改文件的情况下临时试值。
