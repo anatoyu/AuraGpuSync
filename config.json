@@ -1,5 +1,6 @@
 {
-  "rainbow_hue_offset": 0.0,
-  "rainbow_direction": 1,
+  "rainbow_source": "headset_cycle",
+  "headset_cycle_period": 20.0,
+  "headset_hue_shift": 0.0,
   "rainbow_fixed_rgb": null
 }
