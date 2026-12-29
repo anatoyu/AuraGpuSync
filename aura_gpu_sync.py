@@ -57,6 +57,9 @@ RAINBOW_DEFAULT_FREQ = 0.2
 # phase 16 -> zero spatial offset). hue = offset + direction * t / period.
 RAINBOW_HUE_OFFSET = 0.0
 RAINBOW_DIRECTION = 1.0
+# Optional constant RGB for Rainbow mode (e.g. copy a single-color headset
+# whose color the Aura script does not expose as a live value).
+RAINBOW_FIXED_RGB = None
 REFRESH_SECONDS = 5.0
 TICK_SECONDS = 0.05
 
@@ -360,6 +363,9 @@ def compute_target(st: AuraState, now: float, last: Target | None) -> Target:
                          st.color.l if st.color and st.color.l > 0 else 0.5).to_rgb()
         return Target(rr, gg, bb, 255, False, "colorcycle")
     if st.effect == "rainbow":
+        if RAINBOW_FIXED_RGB is not None:
+            rr, gg, bb = RAINBOW_FIXED_RGB
+            return Target(rr, gg, bb, 255, False, "rainbow-headset-fixed")
         period = RAINBOW_SECONDS_AT_DEFAULT * RAINBOW_DEFAULT_FREQ / max(abs(st.freq), 0.01)
         h = (RAINBOW_HUE_OFFSET + RAINBOW_DIRECTION * (t / period)) % 1.0
         rr, gg, bb = Hsl(h, 1.0, 0.5).to_rgb()
@@ -401,7 +407,7 @@ def setup_logging(verbose: bool = True) -> None:
 
 
 def main() -> int:
-    global RAINBOW_HUE_OFFSET, RAINBOW_DIRECTION
+    global RAINBOW_HUE_OFFSET, RAINBOW_DIRECTION, RAINBOW_FIXED_RGB
     ap = argparse.ArgumentParser(description="Aura main color -> Colorful GPU light follower")
     ap.add_argument("--dump", action="store_true", help="print parsed Aura state and target, then exit")
     ap.add_argument("--dry-run", action="store_true", help="do not write to the GPU")
@@ -422,7 +428,11 @@ def main() -> int:
         RAINBOW_HUE_OFFSET = args.rainbow_offset
     if args.rainbow_direction is not None:
         RAINBOW_DIRECTION = 1.0 if args.rainbow_direction >= 0 else -1.0
-    log.info("rainbow sample: hue_offset=%.3f direction=%+.0f", RAINBOW_HUE_OFFSET, RAINBOW_DIRECTION)
+    fixed = cfg.get("rainbow_fixed_rgb")
+    if isinstance(fixed, (list, tuple)) and len(fixed) == 3:
+        RAINBOW_FIXED_RGB = tuple(max(0, min(255, int(v))) for v in fixed)
+    log.info("rainbow sample: fixed_rgb=%s hue_offset=%.3f direction=%+.0f",
+             RAINBOW_FIXED_RGB, RAINBOW_HUE_OFFSET, RAINBOW_DIRECTION)
     if not args.dump and not acquire_single_instance():
         log.error("AuraGpuSync is already running - not starting a second copy")
         return 1
