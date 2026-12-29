@@ -3,7 +3,6 @@ __pycache__/
 *.log
 *.log.old
 *.lnk
-headset_original.json
 .venv/
 Thumbs.db
 desktop.ini
