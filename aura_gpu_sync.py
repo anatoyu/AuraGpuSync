@@ -31,14 +31,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from nvapi_i2c import NvApiI2C, NvApiError
-
-try:
-    import hid  # hidapi
-    from pelta_headset import PeltaHeadset, restore_saved_headset
-except Exception:  # headset sync is optional
-    hid = None
-    PeltaHeadset = None
-    restore_saved_headset = None
+import headset_cycle
 
 APP_DIR = Path(__file__).resolve().parent
 LS_DIR = Path(os.environ.get("AURA_LS_DIR", r"C:\Program Files (x86)\LightingService"))
@@ -68,6 +61,11 @@ RAINBOW_DIRECTION = 1.0
 # Optional constant RGB for Rainbow mode (e.g. copy a single-color headset
 # whose color the Aura script does not expose as a live value).
 RAINBOW_FIXED_RGB = None
+# Rainbow reference: measured ROG PELTA hardware colour-cycle curve.
+RAINBOW_SOURCE = "headset_cycle"
+HEADSET_CYCLE_EPOCH = headset_cycle.EPOCH
+HEADSET_CYCLE_PERIOD = headset_cycle.PERIOD
+HEADSET_HUE_SHIFT = 0.0
 REFRESH_SECONDS = 5.0
 TICK_SECONDS = 0.05
 
@@ -374,6 +372,10 @@ def compute_target(st: AuraState, now: float, last: Target | None) -> Target:
         if RAINBOW_FIXED_RGB is not None:
             rr, gg, bb = RAINBOW_FIXED_RGB
             return Target(rr, gg, bb, 255, False, "rainbow-headset-fixed")
+        if RAINBOW_SOURCE == "headset_cycle":
+            hdeg = headset_cycle.hue_at(now, HEADSET_CYCLE_EPOCH, HEADSET_CYCLE_PERIOD, HEADSET_HUE_SHIFT)
+            rr, gg, bb = Hsl((hdeg % 360.0) / 360.0, 1.0, 0.5).to_rgb()
+            return Target(rr, gg, bb, 255, False, "rainbow-pelta-cycle")
         period = RAINBOW_SECONDS_AT_DEFAULT * RAINBOW_DEFAULT_FREQ / max(abs(st.freq), 0.01)
         h = (RAINBOW_HUE_OFFSET + RAINBOW_DIRECTION * (t / period)) % 1.0
         rr, gg, bb = Hsl(h, 1.0, 0.5).to_rgb()
@@ -416,6 +418,7 @@ def setup_logging(verbose: bool = True) -> None:
 
 def main() -> int:
     global RAINBOW_HUE_OFFSET, RAINBOW_DIRECTION, RAINBOW_FIXED_RGB
+    global RAINBOW_SOURCE, HEADSET_CYCLE_EPOCH, HEADSET_CYCLE_PERIOD, HEADSET_HUE_SHIFT
     ap = argparse.ArgumentParser(description="Aura main color -> Colorful GPU light follower")
     ap.add_argument("--dump", action="store_true", help="print parsed Aura state and target, then exit")
     ap.add_argument("--dry-run", action="store_true", help="do not write to the GPU")
@@ -439,8 +442,16 @@ def main() -> int:
     fixed = cfg.get("rainbow_fixed_rgb")
     if isinstance(fixed, (list, tuple)) and len(fixed) == 3:
         RAINBOW_FIXED_RGB = tuple(max(0, min(255, int(v))) for v in fixed)
-    log.info("rainbow sample: fixed_rgb=%s hue_offset=%.3f direction=%+.0f",
-             RAINBOW_FIXED_RGB, RAINBOW_HUE_OFFSET, RAINBOW_DIRECTION)
+    if cfg.get("rainbow_source") in ("headset_cycle", "phase"):
+        RAINBOW_SOURCE = cfg["rainbow_source"]
+    if cfg.get("headset_cycle_epoch") is not None:
+        HEADSET_CYCLE_EPOCH = float(cfg["headset_cycle_epoch"])
+    if cfg.get("headset_cycle_period") is not None:
+        HEADSET_CYCLE_PERIOD = float(cfg["headset_cycle_period"])
+    if cfg.get("headset_hue_shift") is not None:
+        HEADSET_HUE_SHIFT = float(cfg["headset_hue_shift"])
+    log.info("rainbow: source=%s fixed=%s period=%.3f epoch=%.3f shift=%.1f",
+             RAINBOW_SOURCE, RAINBOW_FIXED_RGB, HEADSET_CYCLE_PERIOD, HEADSET_CYCLE_EPOCH, HEADSET_HUE_SHIFT)
     if not args.dump and not acquire_single_instance():
         log.error("AuraGpuSync is already running - not starting a second copy")
         return 1
@@ -478,23 +489,6 @@ def main() -> int:
     else:
         log.info("dry-run: no GPU writes")
 
-    headset = None
-    if not args.dry_run and hid is not None and PeltaHeadset is not None:
-        try:
-            restore_saved_headset(hid)
-        except Exception as exc:
-            log.warning("ROG PELTA saved-state restore failed: %s", exc)
-        try:
-            headset = PeltaHeadset(hid)
-            if headset.device is None:
-                log.warning("ROG PELTA HID not found; continuing with GPU only")
-                headset = None
-            else:
-                log.info("ROG PELTA HID ready for Rainbow sync")
-        except Exception as exc:
-            log.warning("ROG PELTA HID init failed: %s", exc)
-            headset = None
-
     start = time.monotonic()
     last_target: Target | None = None
     last_sent_at = -1e9
@@ -506,9 +500,6 @@ def main() -> int:
         while True:
             watcher.poll()
             st = watcher.state
-            if headset is not None and headset.taken_over and st.effect != "rainbow":
-                headset.abandon()
-                log.info("ROG PELTA released to Aura (effect is now %s)", st.effect)
             now_epoch = time.time()
             target = compute_target(st, now_epoch, last_target)
             key = (target.off, target.r, target.g, target.b, target.brightness)
@@ -527,19 +518,6 @@ def main() -> int:
                         else:
                             rc = api.set_color(target.r, target.g, target.b, target.brightness)
                         if rc == 0:
-                            if st.effect == "rainbow" and headset is not None and not target.off:
-                                if not headset.taken_over:
-                                    if headset.take_over():
-                                        log.info("ROG PELTA taken over for Rainbow sync (orig mode=%d bri=%d rgb=%d,%d,%d)",
-                                                 headset.orig[0], headset.orig[1], headset.orig[2],
-                                                 headset.orig[3], headset.orig[4])
-                                    elif time.time() - error_logged_at > 5:
-                                        log.warning("ROG PELTA takeover failed: %s", headset.last_error)
-                                        error_logged_at = time.time()
-                                if headset.taken_over and not headset.set_rgb(target.r, target.g, target.b):
-                                    if time.time() - error_logged_at > 5:
-                                        log.warning("ROG PELTA write failed: %s", headset.last_error)
-                                        error_logged_at = time.time()
                             if key != last_sent_key:
                                 animated = st.effect in ("rainbow", "colorcycle", "breathing", "strobing")
                                 now_mono = time.monotonic()
@@ -565,13 +543,6 @@ def main() -> int:
     except KeyboardInterrupt:
         log.info("stopped by user")
     finally:
-        if headset is not None:
-            if headset.taken_over:
-                if headset.restore():
-                    log.info("ROG PELTA restored to original lighting")
-                else:
-                    log.warning("ROG PELTA restore failed: %s", headset.last_error)
-            headset.close()
         if api is not None:
             api.close()
     log.info("AuraGpuSync exit")
