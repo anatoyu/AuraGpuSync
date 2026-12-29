@@ -1,4 +1,5 @@
 {
   "rainbow_hue_offset": 0.0,
-  "rainbow_direction": 1
+  "rainbow_direction": 1,
+  "rainbow_fixed_rgb": [255, 255, 0]
 }
